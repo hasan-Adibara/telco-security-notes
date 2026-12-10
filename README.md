@@ -8,8 +8,8 @@ Any counterparty reachable via GRX/IPX roaming or direct international signaling
 
 ```
 tshark -i eth0 -Y "sccp && m3ua" -T fields \
-  -e sccp.calling_gt -e sccp.called_gt -e gsm_map.opcode \
-  -e gsm_map.invoke.operationCode -e diameter.cmd.code
+ -e sccp.calling_gt -e sccp.called_gt -e gsm_map.opcode \
+ -e gsm_map.invoke.operationCode -e diameter.cmd.code
 ```
 
 That one-liner is most of an interconnect audit's first hour: which global titles talk to you, which operations they invoke, and whether the answer matches what your firewall policy claims. A capture that shows MAP-UPDATE-LOCATION arriving from a GT your rulebase has never heard of is not a finding yet -- it is proof that the map everyone defends is not the network that exists.
@@ -18,7 +18,7 @@ That one-liner is most of an interconnect audit's first hour: which global title
 # export active interconnect policy and diff against live peers
 show signaling-firewall policy | grep -E "GT|opcode|action" > policy.txt
 awk '{print $2, $4}' policy.txt | sort -u > allowed.txt
-comm -13 allowed.txt observed_gts.txt   # peers live but unpolicied
+comm -13 allowed.txt observed_gts.txt # peers live but unpolicied
 ```
 
 Every line in that comm output is a counterparty the network trusts and the policy has never evaluated, which is the entire telco threat model compressed into one diff.
@@ -73,6 +73,51 @@ One honest observation from most of the operator assessments I have been part of
 ## Failure modes and how they announce themselves
 
 Failure one: the capture shows nothing -- no M3UA, no SCTP. Before concluding the interconnect is quiet, check the physical layer habits: SCTP checksum offload on the capture host produces packets wireshark flags as bad-FCS and drops unless the checksum validation is disabled. Right recovery: verify with a known-live control -- capture during a subscriber attach test, or compare interface byte counters against the STP's own. Failure two: the home-routing test "passes" because every probe was challenged -- but the challenge response is not enforcement, it is a request for further information that some firewalls emit before allowing the operation onward. The tell is a challenge counter incrementing while the subscriber state still changes. Wrong recovery: report the control as working because responses came back. Right recovery: verify state change on the HLR side (did the subscriber's VLR number move?) rather than trusting the interconnect's own opinion of the transaction. Failure three: the Diameter test plane answers nothing -- most S6a interconnects are diameter-aware load balancers that will not route test AVPs from an unknown origin host. The wrong recovery is declaring the plane closed; the right one is originating with the realm and host identity of an authorized peer in the test window, agreed with the counterparty. Failure four, the political one: mid-test, the roaming team calls -- a partner reported probing from your test GT. That is not a failure of the test; it is the partner's monitoring working. The wrong recovery is going dark mid-campaign and leaving the client's fraud team with an unexplained half-pattern; the right one is the pre-agreed communication line to the counterparty through the client, which is why the test window paperwork lists the counterparties, not just the client.
+
+## The dialectic: the strongest interconnect defense, then the bypass evolution
+
+State the defense better than the DEA vendors do. A modern interconnect stack is genuinely capable: FS.11 category filtering at every edge, edge agents on both MAP and S6a planes, home-routing validation against the HLR, IMSI-range ACLs. Against the 2014 catalogue -- naked UpdateLocation from a random GT, unfiltered SAI harvesting -- this stack simply refuses.
+
+The bypass evolution, in the order it ran. Round one: raw unauthorized operations from foreign GTs -- answered by category firewalls. Round two: origin laundering through transit closure -- a message arrives from a legitimate hub two relationships away, indistinguishable from its honest traffic; behavioral baselining became the countermeasure. Round three: riding legitimate shapes -- a roaming partner genuinely needs UpdateLocation sometimes Round four, current: multi-plane divergence -- the MAP plane is hardened, the Diameter plane partially, and the 5G SBA plane (NRF-accessible tokens, inter-PLMN HTTP/2) is running the 2014 playbook untouched because the subscriber database is shared and the policy is not. Where does the defense genuinely hold? On the plane, message class, and origin combinations the policy explicitly covers. Where it fails: on the plane nobody funded --
+
+## End-to-end trace: one MAP-UPDATE-LOCATION, from GT to HLR
+
+Follow a single artifact: a fraudulent UpdateLocation for home IMSI X arriving at the operator's STP from a foreign GT.
+
+1. Ingress, "IPX -> STP": the message arrives over M3UA/SCTP 2905 carrying SCCP calling GT, called GT, and a TCAP component wrapping MAP opCode 2.
+2. Firewall evaluation, "STP -> policy decision": the signaling firewall matches calling GT against the rulebase; an unknown or CAT1-restricted GT dies here with only a drop counter as witness.
+3. Home-routing check, "policy -> HLR validation": the firewall or STP queries whether the target IMSI is a home subscriber and whether the operation's origin may affect it; with home routing enabled and origin outside the PLMN, this is the kill point.
+4. HLR processing, "validated -> state change": the HLR accepts the UpdateLocation and overwrites the subscriber's VLR number with the attacker's -- a subscriber-state write by a foreign principal.
+5. Effect propagation, "state change -> delivery behavior": inbound MT-SMS for the subscriber now routes to the fraudulent VLR, and the next OTP the bank sends enters the attacker's path.
+6. The defender's sight, "state change -> counters": the only records are the firewall's accept log and the HLR's transaction -- no alert fires unless home-routing rejections, per-GT baselines, or the synthetic IMSI trip.
+
+## The same weakness, three tiers of attacker
+
+A script kiddie with a rented SS7 gateway sweeps GT ranges and fires UpdateLocation at random MSISDNs.
+
+An organized intrusion set leases one hub-class position, selects a subscriber set of dozens (the OTP shape), paces queries to match the hub's normal diurnal profile. Defenders see a baseline drift at best --.
+
+The advanced actor does not touch the signaling planes they know are watched: they enter via the unfunded plane: an S6a interconnect with weaker policy, or 5G SBA where inter-PLMN token checks are immature -- or they re-provision subscriber data once and wait. Prediction: tier one generates drop-counter noise, tier two generates baseline drift, tier three generates a subscriber record that changed once and never again -- the honey IMSI is the only detector I fully trust against it.
+
+## A detection rule for the interception shape
+
+The home-routing rejection rule I consider the minimum viable signaling detection, in SPL over normalized firewall records:
+
+```spl
+index=signaling firewall_action=reject
+ operation IN ("updateLocation","sendRoutingInfoForSM","insertSubscriberData")
+| stats count by foreign_gt, operation, dest_plmn, _time
+| where dest_plmn = "43211"
+| eventstats avg(count) as base stdev(count) as sd by foreign_gt, operation
+| where count > base + (3 * sd) OR count > 0 AND operation="insertSubscriberData"
+| eval verdict = "home-IMSI operation rejected from foreign origin"
+```
+
+The false-positive budget: legitimate partner churn creates the volume baseline's natural variance, and the 3-sigma threshold absorbs it. The near-zero-FP arm is InsertSubscriberData: no legitimate foreign-origin subscriber-data write against a home IMSI exists in any roaming agreement, so one event is a finding. I accept the churn noise as the price of catching pre-positioning.
+
+## What I would hunt next
+
+Three adjacent surfaces.. Second, the GTP-C plane: the Packet GW-facing update paths carry their own fraudulent-bearer primitives and get audited far less than MAP and Diameter. Third, MVNO and aggregator upstreams:. The instinct to generalize: every generation of mobile core adds a plane, shares the subscriber database, and inherits none of the previous plane's policy; the hunt is for the plane where the money and the monitoring have not met yet.
 
 In mobile core security, the interconnect is a privileged API shared with hundreds of counterparties you did not choose -- govern it like identity and access management, not like a firewall, or the weakest operator on the planet becomes your weakest link.
 
