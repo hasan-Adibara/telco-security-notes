@@ -1,0 +1,17 @@
+# telco-security-notes lab -- offline interconnect policy audit
+# Runs the POC's three-way diff (counterparty inventory vs firewall policy vs
+# observed capture) against built-in fixtures in a throwaway container.
+# No signaling traffic, no SS7/SCTP sockets, no GRX connectivity -- CSV only.
+# Usage:
+#   docker compose -f telco-security-notes-lab.yml up --build
+# Expected: selftest prints CRIT findings for subscriber-affecting opcodes,
+# tracing activations and a honey-IMSI touch, then exits 0.
+services:
+  telco-audit:
+    image: python:3.11-slim
+    working_dir: /work
+    volumes:
+      - ../v5-poc/telco-security-notes-poc.py:/work/audit.py:ro
+      - ./out:/work/out
+    command: >
+      sh -c "python audit.py --selftest && echo selftest ok > /work/out/selftest.log"
