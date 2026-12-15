@@ -141,3 +141,14 @@ Expected output from `--selftest`: `[CRIT][subscriber-affecting] MAP opCode 2 (U
 ---
 
 **Hasan Adibara** -- Pentest Team Lead (MTN Irancell), Red Team Operations, Web & Network Penetration Testing. PTES / OWASP / MITRE ATT&CK.
+
+## The senior layer
+
+### Where it breaks at scale
+Framework mapping (NESAS, GSMA FS, 3GPP 33-series) is the shared vocabulary; the senior surface is *where the frameworks go silent* — the OSS/BSS estate, the vendor remote-access arrangements, the insider-trust model of the NOC, and the commercial systems (fraud, CRM, provisioning) that sit outside the telecom security framework but inside the attacker's path. At scale the senior review connects the framework's control plane to the estate's actual administrative reality.
+
+### The advanced variant
+Two disciplines past mapping: *framework-to-attack-path translation* — every NESAS/FS control mapped to the concrete adversary procedure it forecloses, so the compliance program can be prioritized by real attacker value rather than clause order; and *the vendor question treated as first-class* (remote-access paths, the support accounts that outlive projects, the patch-trust model — vendor compromise is a telecom estate's most likely initial access, and the frameworks say less about it than they should). The advanced artifact is the risk register the CISO can defend to both the regulator and the board.
+
+### The hand-off
+The domain specifics live in the sibling repos (core segmentation, LTE, 5G, interconnect, roaming); the governance translation pairs with `nist-csf-mapping-playbook` and `iso27001-implementation-notes`; the administrative-trust audit connects to `iam-least-privilege-playbook`.
